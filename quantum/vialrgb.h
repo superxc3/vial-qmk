@@ -19,6 +19,8 @@ enum {
     vialrgb_set_trackpad_layers   = 0x51,
     vialrgb_set_oled_config       = 0x52,
     vialrgb_set_power_settings    = 0x53,
+    vialrgb_set_oled_settings     = 0x55,
+    vialrgb_set_oled_picture      = 0x56,
 };
 
 enum {
@@ -36,6 +38,8 @@ enum {
     vialrgb_get_oled_config       = 0x52,
     vialrgb_get_power_settings    = 0x53,
     vialrgb_get_encoder_events    = 0x54,
+    vialrgb_get_oled_settings     = 0x55,
+    vialrgb_get_oled_picture      = 0x56,
 };
 
 void vialrgb_get_value(uint8_t *data, uint8_t length);
@@ -73,6 +77,73 @@ void vialrgb_set_oled_config_user(uint8_t item, const char *name_in);
  *   SET: args[0] = sleep timeout in whole minutes (firmware clamps to 1-30) */
 void vialrgb_get_power_settings_user(uint8_t *args);
 void vialrgb_set_power_settings_user(const uint8_t *args);
+
+/* Sub-ID 0x55 — runtime OLED settings (v5.12).
+ * A board may have two screens: side 0 is the left one (or the only one), 1 the right.
+ *   GET: args[0]=side
+ *       -> args[0]=VIALRGB_OLED_SETTINGS_MAGIC, args[1]=VIALRGB_OLED_SETTINGS_VERSION,
+ *          args[2]=capability bits (b0 brightness, b1 blocks, b2 spaceship, b4 overlay duration,
+ *                  b5 flip, b6 screen off, b7 two screens),
+ *          args[3]=number of blocks the keymap knows (12),
+ *          args[4..20]=17-byte settings struct:
+ *            [0] brightness 0-255     [1] options (b0 screen off, b1 flipped 180 deg,
+ *            b2 spaceship animation instead of the blocks)
+ *            [2] overlay seconds (0 = off, 1-30)
+ *            [3..14] first row (0-15, 0xFF = hidden) of: keyboard name, OS, NUMLK,
+ *            gesture icon (2 rows), trackpad mode, pointer speed, scroll speed, layer
+ *            name, layer number (4), WPM (3), Caps Lock, uploaded picture ([15] rows);
+ *            overlapping or off-screen = default layout
+ *            [15] rows the picture takes (1-16)
+ *            [16] its frame time in 10 ms units (3-50)
+ *   SET:   args[0]=version, args[1..17]=settings struct, args[18]=side. The keymap clamps every
+ *          field, applies at once and saves to EEPROM later (never in the handler).
+ * The core zero-fills the reply and writes magic + version before calling the GET
+ * hook, which fills args[2..20]. The weak GET stub clears the magic again, so a
+ * keymap without the hooks answers args[0] = 0; old firmware echoes the request
+ * (args[0] = 0 too). Either way a host sees no magic and hides the controls. */
+#define VIALRGB_OLED_SETTINGS_MAGIC   0x4F
+#define VIALRGB_OLED_SETTINGS_VERSION 4
+void vialrgb_get_oled_settings_user(uint8_t side, uint8_t *args);
+void vialrgb_set_oled_settings_user(const uint8_t *args);
+
+/* Sub-ID 0x56 — picture / animation upload for the OLED (v5.12, quantum/oled_picture.c).
+ * Side as in 0x55; the upload in progress, if any, is the same whichever side is asked for.
+ *   GET: args[0] = side
+ *       -> 16-byte status: [0] magic, [1] version, [2] state, [3] 1 = a picture is stored,
+ *          [4..5] bytes received so far, [6..7] most bytes a picture may have, [8] rows,
+ *          [9..10] frames, [11..14] CRC32 (stored picture, or the upload in progress),
+ *          [15] other half: 0 not there, 1 in step, 2 failed. All little-endian.
+ *   GET: args[0] = side, args[1] = VIALRGB_OLED_PICTURE_READ, args[2..3] = offset
+ *       -> what is stored, from there: [0] VIALRGB_OLED_PICTURE_READ_MAGIC, [1] side,
+ *          [2..3] offset, [4..29] bytes (26). No such magic = nothing there (older
+ *          firmware answers the status).
+ *   SET: args[0] = op; the reply is the status too, so a sender needs no GET in between.
+ *     OP_BEGIN: [1] rows, [2..3] frames, [4..7] CRC32 of all the data, [8] side. Erases; frames 0
+ *               just removes the picture. Wait for RECEIVING (IDLE after a removal).
+ *     OP_DATA:  [1..2] offset, [3] count (1-26), [4..] bytes. Taken only in RECEIVING and
+ *               only at offset == received; anything else is ignored. After each 256 bytes
+ *               the state is SAVING for a moment. The last byte ends the upload: DONE or
+ *               FAILED (the CRC did not match).
+ * No magic in the reply = not supported. */
+#define VIALRGB_OLED_PICTURE_MAGIC 0x50
+#define VIALRGB_OLED_PICTURE_VERSION 1
+#define VIALRGB_OLED_PICTURE_STATUS_SIZE 16
+#define VIALRGB_OLED_PICTURE_READ 1
+#define VIALRGB_OLED_PICTURE_READ_MAGIC 0x51
+#define VIALRGB_OLED_PICTURE_READ_BYTES 26
+#define VIALRGB_OLED_PICTURE_OP_BEGIN 1
+#define VIALRGB_OLED_PICTURE_OP_DATA 2
+enum {
+    VIALRGB_OLED_PICTURE_IDLE,
+    VIALRGB_OLED_PICTURE_ERASING,
+    VIALRGB_OLED_PICTURE_RECEIVING,
+    VIALRGB_OLED_PICTURE_SAVING,
+    VIALRGB_OLED_PICTURE_DONE,
+    VIALRGB_OLED_PICTURE_FAILED,
+};
+void vialrgb_get_oled_picture_user(uint8_t side, uint8_t *args);
+void vialrgb_read_oled_picture_user(uint8_t side, uint16_t offset, uint8_t *args);
+void vialrgb_set_oled_picture_user(uint8_t *args);
 
 /* Weak overrides: implement in keymap.c to handle indicator config get/set.
  *

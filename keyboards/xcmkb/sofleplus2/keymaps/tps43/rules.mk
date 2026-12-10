@@ -28,6 +28,9 @@ POINTING_DEVICE_DRIVER = digitizer
 # v5.07: IQS5xx RDY (GP13) edge-gated reads + RST (GP14) hard reset/recovery
 SRC += trackpad_rdy_rst.c
 
+# v5.12: picture / GIF for the OLED, uploaded by Vial
+SRC += quantum/oled_picture.c
+
 ########### CONSOLE ###########
 # Overrides CONSOLE_ENABLE = yes in sofleplus2/rules.mk, for this keymap only.
 # The console was only ever read by the phantom probe, which is not in this

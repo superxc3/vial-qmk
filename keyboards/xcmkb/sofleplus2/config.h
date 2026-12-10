@@ -68,7 +68,20 @@
 /* v3.02 for 16mb. This configuration provides a 4:1 ratio, which is more robust and should offer better wear leveling performance */
 #define WEAR_LEVELING_LOGICAL_SIZE 32768   // 32KB
 #define WEAR_LEVELING_BACKING_SIZE 131072  // 128KB
-#define DYNAMIC_KEYMAP_EEPROM_MAX_ADDR 32767  // Allow more Vial remaps
+/* DYNAMIC_KEYMAP_EEPROM_MAX_ADDR stops Vial's macro buffer just below the
+ * keymaps' own settings block, which starts at 0x0FA0 (trackpad, sniper, OS
+ * flag, sleep timeout, RGB / indicator colours, OLED labels, per-LED colours).
+ * It used to be 32767, so the macro buffer covered that block: macros over
+ * ~1.3 KB overwrote the settings, and every new build (new BUILD_ID ->
+ * eeconfig_init_via -> dynamic_keymap_macro_reset) zero-filled the buffer and
+ * wiped all of them on the first boot after an update. Below the cap: eeconfig
+ * + VIA (0x29 bytes), the keymap (10 layers x 10 x 7 x 2 = 1400), encoders
+ * (80), QMK settings (40), tap dance / combos / key overrides (3 x 320), alt
+ * repeat keys (192) -- macros start around 0x0A99, which leaves 1287 bytes for
+ * them. Each keymap.c _Static_asserts this against its block. Same guard as
+ * corneplus2. Written in decimal (3999 = 0x0F9F): this is the board config.h,
+ * which the qmk CLI parses for data-driven keys, and it rejects hex here. */
+#define DYNAMIC_KEYMAP_EEPROM_MAX_ADDR 3999
 
 // NKRO removed
 

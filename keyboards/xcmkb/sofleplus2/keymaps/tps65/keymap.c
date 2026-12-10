@@ -25,6 +25,7 @@
 #include "os_detection.h"
 #include "platforms/eeprom.h"
 #include "digitizer_mouse_fallback.h"
+#include "oled_picture.h"
 
 #if defined(VIALRGB_ENABLE) && !defined(VIALRGB_NO_DIRECT)
 #include "transactions.h"
@@ -216,6 +217,8 @@ os_variant_t get_effective_os_detection(void) {
 // 0x1072-0x10DF: indicator_config_t (110 bytes: role_masks[10]*8 + colors[10][3])
 // 0x10E0-0x10E1: OLED config magic (0x4F4Cu = 'OL')
 // 0x10E2-0x1123: oled_config_t (66 bytes)
+// 0x1130-0x17FD: (v5.11) per-LED indicator colours (magic 'IC' + 10*58*3 bytes)
+// 0x1A00-0x1A3F: (v5.12) runtime OLED settings (magic 'OS', version, 16-byte struct, reserved)
 //
 // FIXED 2026-09-02 -- the sleep timeout lived at 0x10DC and would not survive a
 // replug. 0x10DC was documented as a "reserved gap" on the basis that
@@ -248,6 +251,13 @@ os_variant_t get_effective_os_detection(void) {
 #define EEPROM_OLED_DATA_OFFSET            0x10E2u
 #define OLED_EEPROM_MAGIC                  0x4F4Cu  /* 'O','L' — OLED labels */
 #define EEPROM_SLEEP_TIMEOUT_OFFSET        0x0FB8u  /* uint32 shared sleep timeout (ms); was 0x10DC, which sat inside indicator_config_t */
+/* (v5.12) runtime OLED settings (VIALRGB 0x55): u16 magic, u8 version, then
+ * oled_settings_t (17 B per screen) from 0x1A03; reserved up to 0x1A3F. Sits after the
+ * per-LED indicator block, which ends at 0x17FE on this board (asserted below). */
+#define EEPROM_OLED_SETTINGS_MAGIC_OFFSET   0x1A00u
+#define EEPROM_OLED_SETTINGS_VERSION_OFFSET 0x1A02u
+#define EEPROM_OLED_SETTINGS_DATA_OFFSET    0x1A03u
+#define EEPROM_OLED_SETTINGS_END            0x1A40u  /* first byte after the reserved block */
 
 static void save_user_settings(void) {
     uint8_t cursor_level = digitizer_get_mouse_scale();
@@ -327,17 +337,20 @@ static void load_trackpad_enabled(void) {
 
 void os_detection_settings_init(void) {
     uint8_t stored_state = eeprom_read_byte((uint8_t*)EEPROM_OS_DETECTION_OFFSET);
-    if (stored_state == 0xFF) {
-        os_detection_enabled = true;
-        eeprom_write_byte((uint8_t*)EEPROM_OS_DETECTION_OFFSET, 1);
+    if (stored_state == 0x02) {
+        os_detection_enabled = false;
     } else {
-        os_detection_enabled = (stored_state != 0);
+        /* v5.12: 0x01 = explicitly on; anything else = unset, default on. Unset or
+         * wiped wear-leveling EEPROM reads 0x00, not 0xFF: taking 0 as "off" left OS
+         * detection (OLED OS row, Cmd/Alt switching) off on a new or wiped board. */
+        os_detection_enabled = true;
+        if (stored_state != 0x01) eeprom_write_byte((uint8_t*)EEPROM_OS_DETECTION_OFFSET, 0x01);
     }
 }
 
 void toggle_os_detection(void) {
     os_detection_enabled = !os_detection_enabled;
-    eeprom_write_byte((uint8_t*)EEPROM_OS_DETECTION_OFFSET, os_detection_enabled ? 1 : 0);
+    eeprom_write_byte((uint8_t*)EEPROM_OS_DETECTION_OFFSET, os_detection_enabled ? 0x01 : 0x02);
 }
 
 // ==================== Trackpad Layer Config ====================
@@ -458,12 +471,18 @@ typedef struct {
     char layer_names[10][6]; /* one 5-char label per layer (default "L0".."L9")   */
 } __attribute__((packed)) oled_config_t;
 
+/* (v5.12) Runtime OLED settings, shared by all boards. This keymap sets where they are
+ * stored (EEPROM_OLED_SETTINGS_*, above). */
+#include "xcmkb_oled_settings.h"
+
 /* (v5.11) per-LED indicator block: after the OLED block, inside the EEPROM. */
 #if RGB_MATRIX_LED_COUNT > 64
 #    define INDICATOR_LED_EEPROM_SIZE (sizeof(g_indicator_led_colors) + sizeof(g_indicator_masks_hi))
 #else
 #    define INDICATOR_LED_EEPROM_SIZE (sizeof(g_indicator_led_colors))
 #endif
+_Static_assert(DYNAMIC_KEYMAP_EEPROM_MAX_ADDR < EECONFIG_USER_TRACKPAD_OFFSET,
+               "Vial macro buffer runs into the keymap's settings block");
 _Static_assert(EEPROM_VIALRGB_COLORS_DATA_OFFSET + RGB_MATRIX_LED_COUNT * sizeof(HSV) <= EEPROM_INDICATOR_MAGIC_OFFSET,
                "VialRGB direct colours overlap the indicator block");
 _Static_assert(EEPROM_INDICATOR_DATA_OFFSET + sizeof(indicator_config_t) <= EEPROM_OLED_MAGIC_OFFSET,
@@ -472,6 +491,8 @@ _Static_assert(EEPROM_OLED_DATA_OFFSET + sizeof(oled_config_t) <= EEPROM_INDICAT
                "OLED block overlaps the per-LED indicator colours");
 _Static_assert(EEPROM_INDICATOR_LED_DATA_OFFSET + INDICATOR_LED_EEPROM_SIZE <= WEAR_LEVELING_LOGICAL_SIZE,
                "per-LED indicator colours run past the end of the EEPROM");
+_Static_assert(EEPROM_INDICATOR_LED_DATA_OFFSET + INDICATOR_LED_EEPROM_SIZE <= EEPROM_OLED_SETTINGS_MAGIC_OFFSET,
+               "per-LED indicator colours overlap the OLED settings block");
 
 static oled_config_t g_oled_config = {
     .row1 = "SOFLE",
@@ -542,8 +563,8 @@ void vialrgb_get_indicator_colors_user(uint8_t *out) {
  * housekeeping_task_user() will push the config to the slave when this is true. */
 static bool g_indicator_sync_needed = true;
 
-/* TP_INFO: one-shot RPC from master — pushes current trackpad/OS state to slave OLED */
-#define TP_INFO_DURATION_MS 5000
+/* TP_INFO: one-shot RPC from master — pushes current trackpad/OS state to slave OLED.
+ * (v5.12) The overlay length is g_oled_settings.overlay_s (was TP_INFO_DURATION_MS 5000). */
 typedef struct {
     uint8_t os_variant;
     bool    ptp_mode;
@@ -558,7 +579,12 @@ typedef struct {
     uint32_t sleep_timeout;   // v5.06: shared OLED+RGB sleep timeout (ms)
     char    row1[5];          // keyboard name (e.g. "SOFLE")
     char    layer_names[10][6];// per-layer display names
+    oled_settings_t oled_sides[OLED_SIDES]; // v5.12: runtime OLED settings (must stay last, see tp_info_sync_handler)
 } __attribute__((packed)) tp_info_payload_t;
+_Static_assert(sizeof(tp_info_payload_t) <= RPC_M2S_BUFFER_SIZE,
+               "tp_info_payload_t does not fit RPC_M2S_BUFFER_SIZE");
+/* Size sent by v5.11 firmware (no oled_settings): accepted for the old fields only. */
+#define TP_INFO_PAYLOAD_V511_SIZE (sizeof(tp_info_payload_t) - OLED_SIDES * sizeof(oled_settings_t))
 static tp_info_payload_t g_tp_info_data         = {0};
 static bool              tp_info_active         = false;
 static uint32_t          tp_info_timer          = 0;
@@ -701,7 +727,7 @@ void vialrgb_set_power_settings_user(const uint8_t *args) {
     if (ms > MAX_SLEEP_TIMEOUT_MS) ms = MAX_SLEEP_TIMEOUT_MS;
     g_sleep_timeout = ms;
     apply_sleep_timeout();
-    eeprom_write_dword((uint32_t *)EEPROM_SLEEP_TIMEOUT_OFFSET, g_sleep_timeout);
+    eeprom_update_dword((uint32_t *)EEPROM_SLEEP_TIMEOUT_OFFSET, g_sleep_timeout);  /* v5.12: update, skips unchanged writes */
 }
 
 /* Sub-ID 0x52 — OLED label get/set.
@@ -760,13 +786,21 @@ void vialrgb_save_user(void) {
                        (void *)(EEPROM_INDICATOR_LED_DATA_OFFSET + sizeof(g_indicator_led_colors)),
                        sizeof(g_indicator_masks_hi));
 #endif
+    oled_settings_flush(true);   /* v5.12: don't wait for the delayed save */
 }
 #endif
 
 static void tp_info_sync_handler(uint8_t in_buflen, const void *in_data,
                                   uint8_t out_buflen, void *out_data) {
-    if (in_buflen >= sizeof(tp_info_payload_t)) {
-        memcpy(&g_tp_info_data, in_data, sizeof(tp_info_payload_t));
+    /* v5.12: exact sizes only, so a half-updated pair never reads a struct of the
+     * wrong shape. A v5.11 master (no oled_settings) still drives the old fields;
+     * this half then keeps its own OLED settings. Runs in the split transport's
+     * slave context: no I2C / OLED calls here, oled_task_user applies changes. */
+    if (in_buflen == sizeof(tp_info_payload_t) || in_buflen == TP_INFO_PAYLOAD_V511_SIZE) {
+        memcpy(&g_tp_info_data, in_data, in_buflen);
+        if (in_buflen == sizeof(tp_info_payload_t)) {
+            oled_settings_receive(g_tp_info_data.oled_sides);
+        }
         g_slave_sync_valid = true;
         memcpy(g_oled_config.row1, g_tp_info_data.row1, sizeof(g_tp_info_data.row1));
         memcpy(g_oled_config.layer_names, g_tp_info_data.layer_names, sizeof(g_tp_info_data.layer_names));
@@ -789,6 +823,10 @@ static void aurora_task(void);   /* wake-up animation, defined with the RGB indi
 
 void housekeeping_task_user(void) {
     aurora_task();
+
+    /* v5.12: delayed EEPROM save of the runtime OLED settings (both halves). */
+    oled_settings_flush(false);
+    oled_picture_task();   /* v5.12: uploaded picture: flash writes, passing it to the other half */
 
     static layer_state_t state = 0;
     if (layer_state != state) {
@@ -873,12 +911,13 @@ void housekeeping_task_user(void) {
             };
             memcpy(payload.row1, g_oled_config.row1, sizeof(payload.row1));
             memcpy(payload.layer_names, g_oled_config.layer_names, sizeof(payload.layer_names));
+            memcpy(payload.oled_sides, g_oled_sides, sizeof(payload.oled_sides));  /* v5.12 */
             transaction_rpc_exec(TP_INFO_SYNC, sizeof(payload), &payload, 0, NULL);
             last_auto_sync = timer_read32();
         }
     }
 
-    /* TP_INFO keypress: immediate sync + show overlay on slave for 5s */
+    /* TP_INFO keypress: immediate sync + show overlay on slave for overlay_s seconds */
     if (is_keyboard_master() && g_tp_info_send_pending) {
         uint8_t layer = get_highest_layer(layer_state);
         tp_info_payload_t payload = {
@@ -898,6 +937,7 @@ void housekeeping_task_user(void) {
         };
         memcpy(payload.row1, g_oled_config.row1, sizeof(payload.row1));
         memcpy(payload.layer_names, g_oled_config.layer_names, sizeof(payload.layer_names));
+        memcpy(payload.oled_sides, g_oled_sides, sizeof(payload.oled_sides));  /* v5.12 */
         if (transaction_rpc_exec(TP_INFO_SYNC, sizeof(payload), &payload, 0, NULL)) {
             g_tp_info_send_pending = false;
         }
@@ -1352,6 +1392,7 @@ void keyboard_post_init_user(void) {
     load_taps_as_clicks();
     load_trackpad_enabled();
     load_oled_config();
+    oled_settings_load();    // v5.12: runtime OLED settings, defaults on magic/version mismatch
     os_detection_settings_init();
     { /* v5.06: load persisted shared sleep timeout, clamp, then mirror to RGB */
         uint32_t st = eeprom_read_dword((uint32_t *)EEPROM_SLEEP_TIMEOUT_OFFSET);
@@ -1360,6 +1401,7 @@ void keyboard_post_init_user(void) {
     apply_sleep_timeout();   // mirror shared sleep timeout to core RGB timeout
 
     transaction_register_rpc(TP_INFO_SYNC, tp_info_sync_handler);
+    oled_picture_init();     // v5.12: uploaded OLED picture
     aurora_init();
 
 #if defined(VIALRGB_ENABLE) && !defined(VIALRGB_NO_DIRECT)
@@ -1928,326 +1970,7 @@ void suspend_wakeup_init_user(void) {
 #ifdef OLED_ENABLE
 
 #include "oled_data.h"
-
-
-// Gesture bitmaps (32x11px each, stored as 64 bytes per bitmap)
-static const char PROGMEM gesture_2finger[] = {
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0xe0, 0xf8, 0xfe, 0xf8, 0xe0, 0x80, 0x0c,
-    0x34, 0x44, 0x84, 0x04, 0x84, 0x44, 0x34, 0x0c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
-    0x00, 0x00, 0x01, 0x02, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
-};
-
-static const char PROGMEM gesture_3finger[] = {
-    0x00, 0x00, 0x00, 0x00, 0x80, 0xe0, 0xf8, 0xfe, 0xf8, 0xe0, 0x80, 0x0c, 0x34, 0x44, 0x84, 0x04,
-    0x84, 0x44, 0x34, 0x0c, 0x80, 0xe0, 0xf8, 0xfe, 0xf8, 0xe0, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x01, 0x02,
-    0x01, 0x00, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00
-};
-
-static const char PROGMEM gesture_default[] = {
-    0x00, 0x20, 0x20, 0x70, 0xf8, 0xfc, 0xfe, 0x00, 0x00, 0x80, 0xe0, 0xf8, 0xfe, 0xf8, 0xe0, 0x84,
-    0x0c, 0x3c, 0xfc, 0xfc, 0xfc, 0x3c, 0x0c, 0x04, 0x00, 0xfe, 0xfc, 0xf8, 0x70, 0x20, 0x20, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x03, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
-    0x01, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00
-};
-
-static const char PROGMEM gesture_scroll[] = {
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0xe0, 0xf8, 0xfe, 0xf8, 0xe0, 0x80, 0x04,
-    0x0c, 0x3c, 0xfc, 0xfc, 0xfc, 0x3c, 0x0c, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
-    0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
-};
-
-static const char gesture_blank[64] PROGMEM = {0};
-
-__attribute__((unused)) static const char* get_trackpad_gesture_bitmap(uint8_t layer) {
-    if (user_config.scroll_layers & (1 << layer)) return gesture_scroll;
-    if (user_config.swipe2_layers & (1 << layer)) return gesture_2finger;
-    if (user_config.swipe3_layers & (1 << layer)) return gesture_3finger;
-    return gesture_default;
-}
-__attribute__((unused)) static const char* get_trackpad_gesture_bitmap_by_mode(uint8_t mode) {
-    switch (mode) {
-        case 1: return gesture_scroll;
-        case 2: return gesture_2finger;
-        case 3: return gesture_3finger;
-        default: return gesture_default;
-    }
-}
-
-// Large layer number display
-static void display_large_layer_number(uint8_t layer) {
-    const uint8_t* bitmap = NULL;
-    switch (layer) {
-        case 0: bitmap = digit_0; break;
-        case 1: bitmap = digit_1; break;
-        case 2: bitmap = digit_2; break;
-        case 3: bitmap = digit_3; break;
-        case 4: bitmap = digit_4; break;
-        case 5: bitmap = digit_5; break;
-        case 6: bitmap = digit_6; break;
-        case 7: bitmap = digit_7; break;
-        case 8: bitmap = digit_8; break;
-        case 9: bitmap = digit_9; break;
-        default: bitmap = digit_0; break;
-    }
-    if (bitmap) {
-        oled_set_cursor(0, 12);
-        oled_write_raw_P((const char*)bitmap, 128);
-    }
-}
-
-// Determine if we are in PTP mode (Windows/Linux sends PTP feature report)
-static bool is_ptp_mode(void) {
-    return !digitizer_send_mouse_reports;
-}
-
-static void print_status_narrow(void) {
-    uint8_t current_layer = get_highest_layer(layer_state);
-    bool    is_slave      = !is_keyboard_master();
-
-    /* Compute display values: live on master, synced on slave via auto-sync */
-    uint8_t d_os         = is_slave ? g_tp_info_data.os_variant    : (uint8_t)detected_host_os();
-    bool    d_ptp        = is_slave ? g_tp_info_data.ptp_mode       : is_ptp_mode();
-    bool    d_trackpad   = is_slave ? g_tp_info_data.trackpad_on    : trackpad_enabled;
-    uint8_t d_gesture    = is_slave ? g_tp_info_data.gesture_mode   :
-                           (user_config.scroll_layers & (1 << current_layer)) ? 1 :
-                           (user_config.swipe2_layers & (1 << current_layer)) ? 2 :
-                           (user_config.swipe3_layers & (1 << current_layer)) ? 3 : 0;
-    uint8_t d_dpi        = is_slave ? g_tp_info_data.dpi            : (uint8_t)digitizer_get_mouse_scale();
-    uint8_t d_sniper_dpi = is_slave ? g_tp_info_data.sniper_dpi     : (uint8_t)digitizer_get_sniper_scale();
-    uint8_t d_scroll     = is_slave ? g_tp_info_data.scroll_spd     : (uint8_t)scroll_speed;
-    bool    d_sniper     = is_slave ? g_tp_info_data.sniper_active  : sniper_mode_active;
-    bool    d_learn      = is_slave ? false : sniper_learning_mode;  // transient, not synced
-    bool    d_info       = is_slave ? false : sniper_info_mode;      // transient, not synced
-    bool    d_os_enabled = is_slave ? g_tp_info_data.os_detect_enabled : os_detection_enabled;
-
-    /* Row 1: configurable keyboard name (default "SOFLE") */
-    oled_set_cursor(0, 1);
-    for (uint8_t _i = 0; _i < 5; _i++)
-        oled_write_char(g_oled_config.row1[_i] ? g_oled_config.row1[_i] : ' ', false);
-
-    /* Row 2: OS detection status */
-    oled_set_cursor(0, 2);
-    if (is_slave && !g_slave_sync_valid) {
-        oled_write_P(PSTR("SYNC "), false);
-    } else if (!d_os_enabled) {
-        oled_write_P(PSTR("     "), false);   // v5.06: blank when no OS to show (OS detection off / PTP / not yet detected); SYNC is only the slave-awaiting-sync state
-    } else {
-        switch ((os_variant_t)d_os) {
-            case OS_MACOS:
-            case OS_IOS:
-                oled_write(" MAC ", false);
-                break;
-            case OS_WINDOWS:
-                oled_write(" WIN ", false);
-                break;
-            case OS_LINUX:
-                oled_write(" LNX ", false);
-                break;
-            default:
-                oled_write_P(PSTR("     "), false);   // v5.06: blank when no OS to show (OS detection off / PTP / not yet detected); SYNC is only the slave-awaiting-sync state
-                break;
-        }
-    }
-
-    /* Row 3: Numlock indicator (synced automatically by QMK split) */
-    oled_set_cursor(0, 3);
-    led_t led_usb_state = host_keyboard_led_state();
-    if (led_usb_state.num_lock) {
-        oled_write_P(PSTR("NUMLK"), false);
-    } else {
-        oled_write_P(PSTR("     "), false);
-    }
-
-    /* Row 4: Gesture bitmap */
-    oled_set_cursor(0, 4);
-    if (d_ptp) {
-        oled_write_raw_P(gesture_blank, 64);
-    } else if (d_trackpad && !d_learn && !d_info) {
-        oled_write_raw_P(get_trackpad_gesture_bitmap_by_mode(d_gesture), 64);
-    } else {
-        oled_write_raw_P(gesture_blank, 64);
-    }
-
-    /* Clear text rows 6-9 */
-    oled_set_cursor(0, 6); oled_write_P(PSTR("     "), false);
-    oled_set_cursor(0, 7); oled_write_P(PSTR("     "), false);
-    oled_set_cursor(0, 8); oled_write_P(PSTR("     "), false);
-    oled_set_cursor(0, 9); oled_write_P(PSTR("     "), false);
-
-    if (d_ptp) {
-        oled_set_cursor(0, 6);
-        oled_write_P(PSTR(" PTP "), false);
-    } else if (d_trackpad) {
-        if (d_learn) {
-            oled_set_cursor(0, 6); oled_write_P(PSTR("LEARN"), false);
-            oled_set_cursor(0, 7); oled_write_P(PSTR("SNIPE"), false);
-            oled_set_cursor(0, 8); oled_write_P(PSTR("HOLD"), false);
-            oled_set_cursor(0, 9); oled_write_P(PSTR("MODS"), false);
-        } else {
-            /* Gesture mode label */
-            oled_set_cursor(0, 6);
-            switch (d_gesture) {
-                case 1: oled_write_P(PSTR("SCROL"), false); break;
-                case 2: oled_write_P(PSTR("2SWPE"), false); break;
-                case 3: oled_write_P(PSTR("3SWPE"), false); break;
-                default: oled_write_P(PSTR("CURSR"), false); break;
-            }
-
-            /* Cursor speed (DPI) */
-            oled_set_cursor(0, 8);
-            if (d_sniper) {
-                oled_write_P(PSTR("SNP"), false);
-                oled_set_cursor(3, 8);
-                char speed_str[4];
-                snprintf(speed_str, sizeof(speed_str), "%d", d_sniper_dpi);
-                oled_write(speed_str, false);
-            } else {
-                oled_write_P(PSTR("DPI"), false);
-                oled_set_cursor(3, 8);
-                char speed_str[4];
-                snprintf(speed_str, sizeof(speed_str), "%d", d_dpi);
-                oled_write(speed_str, false);
-            }
-
-            /* Scroll speed */
-            oled_set_cursor(0, 9);
-            oled_write_P(PSTR("SCR"), false);
-            oled_set_cursor(3, 9);
-            char scr_str[4];
-            snprintf(scr_str, sizeof(scr_str), "%d", d_scroll);
-            oled_write(scr_str, false);
-        }
-    } else {
-        oled_set_cursor(0, 6); oled_write_P(PSTR("NO"), false);
-        oled_set_cursor(0, 7); oled_write_P(PSTR("TRKPD"), false);
-    }
-
-    /* Sniper info display override (master only — transient modes not synced) */
-    if (d_info) {
-        oled_set_cursor(0, 6); oled_write_P(PSTR("     "), false);
-        oled_set_cursor(0, 7); oled_write_P(PSTR("     "), false);
-        oled_set_cursor(0, 8); oled_write_P(PSTR("     "), false);
-        oled_set_cursor(0, 9); oled_write_P(PSTR("     "), false);
-        oled_set_cursor(0, 6); oled_write_P(PSTR("SNIPE"), false);
-        oled_set_cursor(0, 7); oled_write_P(PSTR("MODS:"), false);
-        oled_set_cursor(0, 8);
-        if (sniper_modifier_mask == 0) {
-            oled_write_P(PSTR("NONE"), false);
-        } else {
-            char mod_str[9] = "";
-            if (sniper_modifier_mask & MOD_BIT(KC_LCTL)) strcat(mod_str, "LC");
-            if (sniper_modifier_mask & MOD_BIT(KC_LSFT)) strcat(mod_str, "LS");
-            if (sniper_modifier_mask & MOD_BIT(KC_LALT)) strcat(mod_str, "LA");
-            if (sniper_modifier_mask & MOD_BIT(KC_LGUI)) strcat(mod_str, "LG");
-            if (sniper_modifier_mask & MOD_BIT(KC_RCTL)) strcat(mod_str, "RC");
-            if (sniper_modifier_mask & MOD_BIT(KC_RSFT)) strcat(mod_str, "RS");
-            if (sniper_modifier_mask & MOD_BIT(KC_RALT)) strcat(mod_str, "RA");
-            if (sniper_modifier_mask & MOD_BIT(KC_RGUI)) strcat(mod_str, "RG");
-            oled_write(mod_str, false);
-        }
-    }
-
-    /* Row 10: 5-char layer name (standard font); row 11 blank spacer */
-    oled_set_cursor(0, 10);
-    {
-        const char *_ln = g_oled_config.layer_names[current_layer < 10 ? current_layer : 0];
-        for (uint8_t _i = 0; _i < 5; _i++)
-            oled_write_char(_ln[_i] ? _ln[_i] : ' ', false);
-    }
-
-    /* Large layer number (rows 12-15; row 11 is a natural blank spacer) */
-    display_large_layer_number(current_layer);
-}
-
-/* Landscape TP_INFO overlay for slave OLED (default rotation, 128x32, rows 0-3).
- * Shows a snapshot of master-side trackpad/OS state sent via TP_INFO keycode. */
-static void print_tp_info_overlay(void) {
-    oled_clear();
-    uint8_t layer = get_highest_layer(layer_state);
-    /* Row 0: keyboard name | OS | PTP/MOUSE */
-    oled_set_cursor(0, 0);
-    for (uint8_t i = 0; i < 5; i++)
-        oled_write_char(g_oled_config.row1[i] ? g_oled_config.row1[i] : ' ', false);
-    oled_write_char(' ', false);
-    switch ((os_variant_t)g_tp_info_data.os_variant) {
-        case OS_MACOS: case OS_IOS: oled_write_P(PSTR("MAC"), false); break;
-        case OS_WINDOWS:            oled_write_P(PSTR("WIN"), false); break;
-        case OS_LINUX:              oled_write_P(PSTR("LNX"), false); break;
-        default:                    oled_write_P(PSTR("???"), false); break;
-    }
-    oled_write_char(' ', false);
-    oled_write_P(g_tp_info_data.ptp_mode ? PSTR("PTP  ") : PSTR("MOUSE"), false);
-    /* Row 1: layer number + name | num lock */
-    oled_set_cursor(0, 1);
-    oled_write_P(PSTR("L:"), false);
-    oled_write_char('0' + (layer < 10 ? layer : 0), false);
-    oled_write_char(' ', false);
-    { const char *ln = g_oled_config.layer_names[layer < 10 ? layer : 0];
-      for (uint8_t i = 0; i < 5; i++) oled_write_char(ln[i] ? ln[i] : ' ', false); }
-    oled_write_char(' ', false);
-    if (host_keyboard_led_state().num_lock) oled_write_P(PSTR("NUMLK"), false);
-    /* Row 2: gesture mode | DPI | scroll speed */
-    oled_set_cursor(0, 2);
-    if (g_tp_info_data.ptp_mode) {
-        oled_write_P(PSTR("PTP mode active"), false);
-    } else if (g_tp_info_data.trackpad_on) {
-        switch (g_tp_info_data.gesture_mode) {
-            case 1: oled_write_P(PSTR("SCROL"), false); break;
-            case 2: oled_write_P(PSTR("2SWPE"), false); break;
-            case 3: oled_write_P(PSTR("3SWPE"), false); break;
-            default: oled_write_P(PSTR("CURSR"), false); break;
-        }
-        oled_write_char(' ', false);
-        oled_write_P(g_tp_info_data.sniper_active ? PSTR("SNP:") : PSTR("DPI:"), false);
-        char s[4]; snprintf(s, sizeof(s), "%d", g_tp_info_data.sniper_active
-                                                  ? g_tp_info_data.sniper_dpi
-                                                  : g_tp_info_data.dpi);
-        oled_write(s, false);
-        oled_write_P(PSTR(" SCR:"), false);
-        char sc[4]; snprintf(sc, sizeof(sc), "%d", g_tp_info_data.scroll_spd);
-        oled_write(sc, false);
-    } else {
-        oled_write_P(PSTR("NO TRACKPAD"), false);
-    }
-    /* Row 3: empty */
-}
-
-oled_rotation_t oled_init_user(oled_rotation_t rotation) {
-    return OLED_ROTATION_270;
-}
-
-bool oled_task_user(void) {
-    if (is_keyboard_master()) {
-        if (is_oled_on()) {
-            if (last_input_activity_elapsed() > g_sleep_timeout) {
-                oled_off();
-            } else {
-                print_status_narrow();
-            }
-        }
-        if (!is_oled_on() && last_input_activity_elapsed() < 1000) {
-            oled_on();
-        }
-    } else {
-        if (is_oled_on()) {
-            if (last_input_activity_elapsed() > g_sleep_timeout) {
-                oled_off();
-            } else if (tp_info_active && timer_elapsed32(tp_info_timer) < TP_INFO_DURATION_MS) {
-                print_tp_info_overlay();
-            } else {
-                tp_info_active = false;
-                print_status_narrow();
-            }
-        }
-        if (!is_oled_on() && last_input_activity_elapsed() < 1000) {
-            oled_on();
-        }
-    }
-    return false;
-}
+#include "xcmkb_oled_screen.h"   /* the screen itself, shared by all boards */
 
 #endif
 

@@ -2,6 +2,17 @@
 
 Firmware for SoflePLUS2 Batch 3 & 4: TPS43, TPS65 and TPS65 Horizontal.
 
+v5.12 / v5.12h (Horizontal) (2026-12-10)
+
+Before updating, save your layout (.vil) in Vial: updating can reset your keymap and macros. Update both halves.
+
+* New: customise the OLED in Vial (OLED tab, Display page). Choose what it shows, such as the layer, typing speed, trackpad mode and Caps Lock, and in what order. Set the brightness, turn it upside-down or switch it off, with a live preview.
+* New: show your own picture or GIF on the OLED, or pick a ready-made animation. It stays on the keyboard, so it shows on any computer.
+* New (TPS43): set the left and right OLEDs separately, each with its own layout, brightness and picture. The spaceship animation can go on either one.
+* Fixed: trackpad, lighting and OLED settings were reset by every firmware update, and long macros could overwrite them. From this version on, updates keep them.
+* Macros: there is now room for about 1,250 bytes in total, which protects those settings. If you use very long macros, you may need to shorten them.
+* Fixed: automatic Mac / Windows detection could turn itself off after a settings reset.
+
 v5.11b / v5.11hb (Horizontal) (2026-11-13)
 
 * Fixed: plugging in the USB cable sometimes put the keyboard into firmware-update mode (the RPI-RP2 drive appeared instead of the keyboard). This could happen on either half.

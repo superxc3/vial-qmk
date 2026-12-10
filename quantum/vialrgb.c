@@ -239,6 +239,28 @@ void vialrgb_get_value(uint8_t *data, uint8_t length) {
         vialrgb_get_power_settings_user(args);
         break;
     }
+    case vialrgb_get_oled_settings: {
+        /* see vialrgb.h; args[0] = side */
+        uint8_t side = args[0];
+        memset(args, 0, length - 2);
+        args[0] = VIALRGB_OLED_SETTINGS_MAGIC;
+        args[1] = VIALRGB_OLED_SETTINGS_VERSION;
+        vialrgb_get_oled_settings_user(side, args);
+        break;
+    }
+    case vialrgb_get_oled_picture: {
+        /* see vialrgb.h; args[0] = side */
+        uint8_t  side   = args[0];
+        bool     read   = args[1] == VIALRGB_OLED_PICTURE_READ;
+        uint16_t offset = args[2] | (args[3] << 8);
+        memset(args, 0, length - 2);
+        if (read) {
+            vialrgb_read_oled_picture_user(side, offset, args);
+        } else {
+            vialrgb_get_oled_picture_user(side, args);
+        }
+        break;
+    }
     }
 }
 
@@ -296,6 +318,16 @@ void vialrgb_set_value(uint8_t *data, uint8_t length) {
         vialrgb_set_power_settings_user(args);
         break;
     }
+    case vialrgb_set_oled_settings: {
+        /* args[0] = version, args[1..17] = settings struct, args[18] = side (see vialrgb.h) */
+        vialrgb_set_oled_settings_user(args);
+        break;
+    }
+    case vialrgb_set_oled_picture: {
+        /* see vialrgb.h; args comes back holding the status */
+        vialrgb_set_oled_picture_user(args);
+        break;
+    }
     }
 }
 
@@ -311,6 +343,14 @@ __attribute__((weak)) void vialrgb_get_oled_config_user(uint8_t item, char *name
 __attribute__((weak)) void vialrgb_set_oled_config_user(uint8_t item, const char *name_in) { (void)item; (void)name_in; }
 __attribute__((weak)) void vialrgb_get_power_settings_user(uint8_t *args) { (void)args; }
 __attribute__((weak)) void vialrgb_set_power_settings_user(const uint8_t *args) { (void)args; }
+/* 0x55: the core wrote the magic before calling this; clear it so the host sees
+ * "unsupported" on a keymap without runtime OLED settings. */
+__attribute__((weak)) void vialrgb_get_oled_settings_user(uint8_t side, uint8_t *args) { (void)side; args[0] = 0; args[1] = 0; }
+__attribute__((weak)) void vialrgb_set_oled_settings_user(const uint8_t *args) { (void)args; }
+/* 0x56: no magic = no picture support. An op must not look like one. */
+__attribute__((weak)) void vialrgb_get_oled_picture_user(uint8_t side, uint8_t *args) { (void)side; (void)args; }
+__attribute__((weak)) void vialrgb_read_oled_picture_user(uint8_t side, uint16_t offset, uint8_t *args) { (void)side; (void)offset; (void)args; }
+__attribute__((weak)) void vialrgb_set_oled_picture_user(uint8_t *args) { args[0] = 0; }
 
 /* Weak stubs for indicator config — override in keymap.c. */
 __attribute__((weak)) void vialrgb_get_indicator_leds_user(uint8_t role_idx, uint8_t *mask_out) {

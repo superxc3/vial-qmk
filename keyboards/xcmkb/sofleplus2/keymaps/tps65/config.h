@@ -205,7 +205,7 @@
  * The version is compared by equality with the manifest's latest, so a release
  * changes ONLY the version token. Never rename the batch words. */
 #undef PRODUCT
-#define PRODUCT "SoflePLUS2 TPS65 v5.11b"
+#define PRODUCT "SoflePLUS2 TPS65 v5.12"
 
 
 
@@ -216,9 +216,10 @@
 
 /* --- v5.11 ---------------------------------------------------------------------
  * Split messages for the per-LED indicator colours and the wake-up animation
- * (keymap.c). The board config.h lists the v5.10 set; extend it here. */
+ * (keymap.c). The board config.h lists the v5.10 set; extend it here. v5.12: the
+ * unused OLED_SCREEN_B_SYNC made way for the OLED picture (there can be only 32). */
 #undef SPLIT_TRANSACTION_IDS_USER
-#define SPLIT_TRANSACTION_IDS_USER VIALRGB_DIRECT_SYNC, VIALRGB_INDICATOR_SYNC, OLED_SCREEN_B_SYNC, TP_INFO_SYNC, VIALRGB_INDICATOR_LED_SYNC, AURORA_SYNC
+#define SPLIT_TRANSACTION_IDS_USER VIALRGB_DIRECT_SYNC, VIALRGB_INDICATOR_SYNC, OLED_PICTURE_SYNC, TP_INFO_SYNC, VIALRGB_INDICATOR_LED_SYNC, AURORA_SYNC
 
 /* Wake-up "Aurora tide" animation on plug-in / PC start-up (keymap.c). Comment
  * out to drop it entirely. */
