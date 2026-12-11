@@ -343,12 +343,20 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 /* Split RPC transactions used by the VialRGB indicator system, per-key colour
  * live-sync, and the OLED status sync (see keymap.c housekeeping_task_user). */
-#define SPLIT_TRANSACTION_IDS_USER VIALRGB_DIRECT_SYNC, VIALRGB_INDICATOR_SYNC, TP_INFO_SYNC, VIALRGB_INDICATOR_LED_SYNC, AURORA_SYNC
+#define SPLIT_TRANSACTION_IDS_USER VIALRGB_DIRECT_SYNC, VIALRGB_INDICATOR_SYNC, OLED_PICTURE_SYNC, TP_INFO_SYNC, VIALRGB_INDICATOR_LED_SYNC, AURORA_SYNC
 
-/* Wake-up "Aurora tide" animation on plug-in / PC start-up (keymap.c). Comment
+/* Launch effect on plug-in / PC start-up, chosen in Vial (xcmkb_lighting.h). Comment
  * out to drop it entirely. */
 #define AURORA_WAKE_ENABLE
-#define RPC_M2S_BUFFER_SIZE 112
+
+/* --- v5.12 ---------------------------------------------------------------------
+ * A screen on each half, with its own settings and picture (xcmkb_oled_settings.h). Both
+ * sides' settings make tp_info_payload_t 113 bytes. */
+#define OLED_TWO_SCREENS
+#define RPC_M2S_BUFFER_SIZE 128
+#ifndef OLED_BRIGHTNESS
+#    define OLED_BRIGHTNESS 255   /* until it is changed in Vial; what this board always had */
+#endif
 
 /* Standardise the VialRGB "Customise" per-key effect with general effects and
  * layer indicators: track the Vial brightness slider against the max-brightness
@@ -381,6 +389,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #define MAX_SLEEP_TIMEOUT_MS      1800000  // 30 min
 #define RGB_MATRIX_SLEEP             // Enable RGB sleep when suspended
 #define RGB_MATRIX_DEFAULT_ON true   // RGB on by default
+/* (v5.13) the effect on a new board, or after EE_CLR, or on an update if the board still has
+ * the old factory rainbow (xcmkb_lighting.h); any other saved effect is kept */
+#define RGB_MATRIX_DEFAULT_MODE RGB_MATRIX_CUSTOM_XCMKB_TOUCH
 #define RGB_MATRIX_TIMEOUT 60000     // boot default for g_rgb_matrix_timeout; overridden at runtime
 
 // ┌─────────────────────────────────────────────────┐
@@ -429,7 +440,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
  * the board from it, and the firmware catalogue build fails on a string that does not
  * match -- "CornePLUS2 by XCMKB v5.11" did not. */
 #undef PRODUCT
-#define PRODUCT "CornePLUS2 (2025) TPS43 v5.11b"
+#define PRODUCT "CornePLUS2 (2025) TPS43 v5.13"
 
 /* v5.11 Bootmagic (no EEPROM erase, see keymap.c): T (left) and Y (right), the inner
  * top keys [0][5] and [4][5]. They exist in both LAYOUT_split_3x5_3 (36 keys) and

@@ -2,6 +2,16 @@
 
 Firmware for SoflePLUS2 Batch 3 & 4: TPS43, TPS65 and TPS65 Horizontal.
 
+v5.13 / v5.13h (Horizontal) (2026-12-11)
+
+Before updating, save your layout (.vil) in Vial: updating can reset your keymap and macros. Update both halves.
+
+* New lighting: eight new effects of our own: Aurora, Ember, Comet, Ripple, Afterglow, Arc, Momentum and Touch. In Vial, open Lighting and set Effect Style to OddlyRight/XCMKB Effects.
+* Touch, where the lights follow your finger on the trackpad, is the new default effect. If your keyboard still had the rainbow effect, it changes to Touch once; any other effect you chose stays.
+* New: choose the launch effect that plays when you plug in: Aurora Tide, Spark, Power Up or off.
+* New: Colour Shift changes the colours of the new effects.
+* Lighting is now saved by itself on both halves, so it stays after replugging, whichever half has the cable.
+
 v5.12 / v5.12h (Horizontal) (2026-12-10)
 
 Before updating, save your layout (.vil) in Vial: updating can reset your keymap and macros. Update both halves.

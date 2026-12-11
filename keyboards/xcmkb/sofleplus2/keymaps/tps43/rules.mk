@@ -54,3 +54,5 @@ DIP_SWITCH_ENABLE = yes
 REPEAT_KEY_ENABLE = yes
 LAYER_LOCK_ENABLE = yes
 
+# v5.13: the OddlyRight/XCMKB lighting effects (keyboards/xcmkb/rgb_matrix_kb.inc)
+RGB_MATRIX_CUSTOM_KB = yes

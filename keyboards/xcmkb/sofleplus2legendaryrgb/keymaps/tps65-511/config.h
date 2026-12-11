@@ -95,7 +95,7 @@
 
 /* --- v5.10 PHANTOM-CLICK FIX (RELEASE) --------------------------------------
  * Two independent changes: one removes the cause, one hides what is left.
- * The driver header
+ * Full investigation record in .claude/logs/README.md; the driver header
  * (drivers/sensors/azoteq_iqs5xx.h) carries the datasheet argument for each.
  *
  * IDLE_RESEED -- the cause. Datasheet 3.4 refreshes the trackpad's per-channel
@@ -180,6 +180,9 @@
 #define MAX_SLEEP_TIMEOUT_MS      1800000  // 30 min
 #define RGB_MATRIX_SLEEP             // Enable RGB sleep when suspended
 #define RGB_MATRIX_DEFAULT_ON true   // RGB on by default
+/* (v5.13) the effect on a new board, or after EE_CLR, or on an update if the board still has
+ * the old factory rainbow (xcmkb_lighting.h); any other saved effect is kept */
+#define RGB_MATRIX_DEFAULT_MODE RGB_MATRIX_CUSTOM_XCMKB_TOUCH
 
 /* v5.06: sync OLED/RGB sleep across both halves. Master broadcasts matrix +
  * encoder + pointing-device (trackpad) activity to the slave, so the slave's
@@ -205,7 +208,7 @@
 
 /* Keyboard name override for this keymap */
 #undef PRODUCT
-#define PRODUCT "SoflePLUS2 TPS65 v5.11 Legendary RGB"
+#define PRODUCT "SoflePLUS2 TPS65 v5.13 Legendary RGB"
 
 /* PRODUCT_ID: board default 0x0287, same as sofleplus2/tps65-510 — the PID
  * allocation is per keymap variant (0x0287 vertical, 0x0288 horizontal,
@@ -224,10 +227,17 @@
 
 /* --- v5.11 ---------------------------------------------------------------------
  * Split messages for the per-LED indicator colours and the wake-up animation
- * (keymap.c). The board config.h lists the v5.10 set; extend it here. */
+ * (keymap.c). The board config.h lists the v5.10 set; extend it here. v5.12: the
+ * unused OLED_SCREEN_B_SYNC made way for the OLED picture (there can be only 32). */
 #undef SPLIT_TRANSACTION_IDS_USER
-#define SPLIT_TRANSACTION_IDS_USER VIALRGB_DIRECT_SYNC, VIALRGB_INDICATOR_SYNC, OLED_SCREEN_B_SYNC, TP_INFO_SYNC, VIALRGB_INDICATOR_LED_SYNC, AURORA_SYNC
+#define SPLIT_TRANSACTION_IDS_USER VIALRGB_DIRECT_SYNC, VIALRGB_INDICATOR_SYNC, OLED_PICTURE_SYNC, TP_INFO_SYNC, VIALRGB_INDICATOR_LED_SYNC, AURORA_SYNC
 
-/* Wake-up "Aurora tide" animation on plug-in / PC start-up (keymap.c). Comment
+/* Launch effect on plug-in / PC start-up, chosen in Vial (xcmkb_lighting.h). Comment
  * out to drop it entirely. */
 #define AURORA_WAKE_ENABLE
+
+/* Vial's macro buffer ends just below this keymap's settings block at 0x0FA0, as on sofleplus2
+ * (see sofleplus2/config.h): with the board's 32767 it covered that block, so macros over
+ * ~1.3 KB, and every new build, overwrote the saved settings. Macros now have 1287 bytes. */
+#undef DYNAMIC_KEYMAP_EEPROM_MAX_ADDR
+#define DYNAMIC_KEYMAP_EEPROM_MAX_ADDR 3999

@@ -261,6 +261,12 @@ void vialrgb_get_value(uint8_t *data, uint8_t length) {
         }
         break;
     }
+    case vialrgb_get_xcmkb_lighting: {
+        /* see vialrgb.h */
+        memset(args, 0, length - 2);
+        vialrgb_get_xcmkb_lighting_user(args);
+        break;
+    }
     }
 }
 
@@ -328,6 +334,11 @@ void vialrgb_set_value(uint8_t *data, uint8_t length) {
         vialrgb_set_oled_picture_user(args);
         break;
     }
+    case vialrgb_set_xcmkb_lighting: {
+        /* see vialrgb.h */
+        vialrgb_set_xcmkb_lighting_user(args);
+        break;
+    }
     }
 }
 
@@ -351,6 +362,10 @@ __attribute__((weak)) void vialrgb_set_oled_settings_user(const uint8_t *args) {
 __attribute__((weak)) void vialrgb_get_oled_picture_user(uint8_t side, uint8_t *args) { (void)side; (void)args; }
 __attribute__((weak)) void vialrgb_read_oled_picture_user(uint8_t side, uint16_t offset, uint8_t *args) { (void)side; (void)offset; (void)args; }
 __attribute__((weak)) void vialrgb_set_oled_picture_user(uint8_t *args) { args[0] = 0; }
+
+/* 0x57: no magic = no launch effect choice. */
+__attribute__((weak)) void vialrgb_get_xcmkb_lighting_user(uint8_t *args) { (void)args; }
+__attribute__((weak)) void vialrgb_set_xcmkb_lighting_user(const uint8_t *args) { (void)args; }
 
 /* Weak stubs for indicator config — override in keymap.c. */
 __attribute__((weak)) void vialrgb_get_indicator_leds_user(uint8_t role_idx, uint8_t *mask_out) {

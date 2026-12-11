@@ -21,6 +21,7 @@ enum {
     vialrgb_set_power_settings    = 0x53,
     vialrgb_set_oled_settings     = 0x55,
     vialrgb_set_oled_picture      = 0x56,
+    vialrgb_set_xcmkb_lighting    = 0x57,
 };
 
 enum {
@@ -40,6 +41,7 @@ enum {
     vialrgb_get_encoder_events    = 0x54,
     vialrgb_get_oled_settings     = 0x55,
     vialrgb_get_oled_picture      = 0x56,
+    vialrgb_get_xcmkb_lighting    = 0x57,
 };
 
 void vialrgb_get_value(uint8_t *data, uint8_t length);
@@ -186,6 +188,20 @@ void vialrgb_set_indicator_colors_user(const uint8_t *colors_in);
 #define VIALRGB_ENCODER_EVENTS_MAGIC 0x45
 bool vialrgb_get_indicator_led_colors_user(uint8_t role_idx, uint8_t first, uint8_t *count_out, uint8_t *rgb_out);
 void vialrgb_set_indicator_led_colors_user(uint8_t role_idx, uint8_t first, uint8_t count, const uint8_t *rgb_in);
+
+/* Sub-ID 0x57 - launch effect and colour shift of the xcmkb effects (v5.13, xcmkb_lighting.h).
+ *   GET -> args[0]=VIALRGB_XCMKB_LIGHTING_MAGIC, args[1]=VIALRGB_XCMKB_LIGHTING_VERSION,
+ *          args[2]=launch effect (0 off, 1 Aurora Tide, 2 Spark, 3 Power Up),
+ *          args[3]=bitmask of the launch effects the firmware has,
+ *          args[4]=colour shift (256 = once round the colour wheel)
+ *   SET:   args[0]=version, args[1]=launch effect, args[2]=colour shift,
+ *          args[3]: b0 = play the launch effect now. Saved by the firmware, no Save needed.
+ * The core zero-fills the reply, so a keymap without the hook answers args[0] = 0, like old
+ * firmware, which echoes the request. */
+#define VIALRGB_XCMKB_LIGHTING_MAGIC   0x58
+#define VIALRGB_XCMKB_LIGHTING_VERSION 1
+void vialrgb_get_xcmkb_lighting_user(uint8_t *args);
+void vialrgb_set_xcmkb_lighting_user(const uint8_t *args);
 
 #if defined(VIALRGB_ENABLE) && !defined(RGB_MATRIX_ENABLE)
 #error VIALRGB_ENABLE=yes requires RGB_MATRIX_ENABLE=yes

@@ -32,3 +32,9 @@ DIP_SWITCH_ENABLE = yes
 # v5.11: hold T (left half) / Y (right half) while plugging in = bootloader,
 # without erasing EEPROM (bootmagic_reset_eeprom() is a no-op in keymap.c)
 BOOTMAGIC_ENABLE = yes
+
+# v5.13: the OddlyRight/XCMKB lighting effects (keyboards/xcmkb/rgb_matrix_kb.inc)
+RGB_MATRIX_CUSTOM_KB = yes
+
+# v5.12: picture / GIF for the OLED, uploaded by Vial
+SRC += quantum/oled_picture.c

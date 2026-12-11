@@ -29,6 +29,8 @@ POINTING_DEVICE_DRIVER = digitizer
 # board and config.h does not define DIGITIZER_MOTION_PIN (see the RDY/RST note
 # there). Timed polling at DIGITIZER_TASK_THROTTLE_MS instead.
 
+# v5.12: picture / GIF for the OLED, uploaded by Vial
+SRC += quantum/oled_picture.c
 
 ########### CONSOLE ###########
 # Overrides CONSOLE_ENABLE = yes in sofleplus2/rules.mk, for this keymap only.
@@ -53,3 +55,5 @@ DIP_SWITCH_ENABLE = yes
 REPEAT_KEY_ENABLE = yes
 LAYER_LOCK_ENABLE = yes
 
+# v5.13: the OddlyRight/XCMKB lighting effects (keyboards/xcmkb/rgb_matrix_kb.inc)
+RGB_MATRIX_CUSTOM_KB = yes

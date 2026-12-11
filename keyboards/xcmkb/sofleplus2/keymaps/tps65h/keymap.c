@@ -258,6 +258,10 @@ os_variant_t get_effective_os_detection(void) {
 #define EEPROM_OLED_SETTINGS_VERSION_OFFSET 0x1A02u
 #define EEPROM_OLED_SETTINGS_DATA_OFFSET    0x1A03u
 #define EEPROM_OLED_SETTINGS_END            0x1A40u  /* first byte after the reserved block */
+/* (v5.13) launch effect and colour shift (xcmkb_lighting.h): u16 magic, two bytes, u16 magic; 0x1A40-0x1A45 */
+#define EEPROM_XCMKB_LIGHTING_OFFSET        0x1A40u
+_Static_assert(EEPROM_OLED_SETTINGS_END <= EEPROM_XCMKB_LIGHTING_OFFSET,
+               "OLED settings overlap the launch effect setting");
 
 static void save_user_settings(void) {
     uint8_t cursor_level = digitizer_get_mouse_scale();
@@ -819,7 +823,8 @@ static void tp_info_sync_handler(uint8_t in_buflen, const void *in_data,
 
 // ==================== Housekeeping ====================
 
-static void aurora_task(void);   /* wake-up animation, defined with the RGB indicators below */
+/* (v5.13) launch effect + colour shift chosen in Vial, shared by all boards */
+#include "xcmkb_lighting.h"
 
 void housekeeping_task_user(void) {
     aurora_task();
@@ -967,186 +972,6 @@ void housekeeping_task_user(void) {
     }
 }
 
-// ==================== Wake-up animation: Aurora tide ====================
-/* Plays once, ~4.5 s, when the board is plugged in or the PC starts up: two broad
- * tides roll left -> right across both halves (sharp bright crest, long tail that
- * fades through teal to deep indigo, dark ahead of it), and the second one brings
- * the user's own effect in behind it. It never touches the saved RGB mode or
- * brightness, and it does not play when RGB is switched off (the indicator
- * callback it lives in does not run then).
- *
- * Timing is kept in each half's OWN timer (timer_read32), never sync_timer:
- *  - Plug-in: both halves get power at the same instant, so each simply runs the
- *    animation from its own power-on (start = 0). No message is needed, and a
- *    half that is slow to boot (the trackpad half) still lands on the right frame.
- *  - PC start-up while already powered (a fresh USB enumeration: CONFIGURED
- *    reached from INIT; waking from sleep comes from SUSPEND and is ignored): the
- *    master starts and sends the slave "ms elapsed since start" over AURORA_SYNC,
- *    re-sent until delivered. The slave converts that to its own clock in its main
- *    loop, so the two clocks never have to agree.
- *  Some hosts reset the bus on wake instead of resuming; that counts as fresh.
- *  A PC start enumerates twice (BIOS, then the OS), and plug-in is followed by an
- *  enumeration; AURORA_REPLAY_GUARD_MS swallows those.
- * AURORA_SETTLE_MS keeps LEDs dark while the trackpad takes its power-up baseline
- * (it shares the rail with the LEDs). */
-#if defined(AURORA_WAKE_ENABLE) && defined(RGB_MATRIX_ENABLE)
-#include "transactions.h"
-#include <lib/lib8tion/lib8tion.h>
-
-#define AURORA_SETTLE_MS        300
-#define AURORA_TIDE_GAP_MS     1900    /* second tide starts this long after the first */
-#define AURORA_SPEED_NUM         16    /* crest speed = 16/100 x-units per ms (~1.7 s across) */
-#define AURORA_SPEED_DEN        100
-#define AURORA_START_X          (-40)  /* crest starts just off the left edge */
-#define AURORA_WASH_NEAR         30    /* behind the last crest: aurora fades out from here ... */
-#define AURORA_WASH_FAR          60    /* ... and the user's effect shows from here */
-#define AURORA_TOTAL_MS        4500    /* last crest past the right edge + wash distance */
-#define AURORA_REPLAY_GUARD_MS 120000
-#define AURORA_DARK_LUM          26    /* below this the LED is off */
-
-typedef enum { AURORA_IDLE, AURORA_PLAYING } aurora_state_t;
-/* Both halves start playing at power-on (= plug-in), timed from their own boot. */
-static aurora_state_t aurora_state      = AURORA_PLAYING;
-static uint32_t       aurora_start      = 0;           /* local timer_read32() domain */
-static uint32_t       aurora_last_play  = 0;           /* master: replay guard */
-static bool           aurora_send       = false;       /* master: elapsed not yet delivered */
-static uint32_t       aurora_send_at    = 0;
-static volatile bool  aurora_usb_fresh  = false;       /* set from the USB ISR */
-static volatile bool  aurora_rx         = false;       /* slave: set from the RPC ISR */
-static volatile uint32_t aurora_rx_elapsed;
-
-/* Runs in the USB event ISR: flags only. */
-void notify_usb_device_state_change_user(struct usb_device_state s) {
-    static usb_configure_state_t prev = USB_DEVICE_STATE_NO_INIT;
-    if (s.configure_state == USB_DEVICE_STATE_CONFIGURED && prev != USB_DEVICE_STATE_SUSPEND) {
-        aurora_usb_fresh = true;
-    }
-    prev = s.configure_state;
-}
-
-/* Slave, in the transport ISR: store only; aurora_task() does the clock maths. */
-static void aurora_sync_handler(uint8_t in_buflen, const void *in_data, uint8_t out_buflen, void *out_data) {
-    if (in_buflen < sizeof(uint32_t)) return;
-    uint32_t elapsed;
-    memcpy(&elapsed, in_data, sizeof(elapsed));
-    aurora_rx_elapsed = elapsed;
-    aurora_rx         = true;
-}
-
-static void aurora_init(void) {
-    transaction_register_rpc(AURORA_SYNC, aurora_sync_handler);
-}
-
-static void aurora_task(void) {
-    uint32_t now = timer_read32();
-    if (is_keyboard_master()) {
-        if (aurora_usb_fresh) {
-            aurora_usb_fresh = false;
-            /* the power-up run counts as a play at t = 0 */
-            if (TIMER_DIFF_32(now, aurora_last_play) >= AURORA_REPLAY_GUARD_MS) {
-                aurora_state     = AURORA_PLAYING;
-                aurora_start     = now;
-                aurora_last_play = now;
-                aurora_send      = true;
-                aurora_send_at   = now - 50;   /* send on this pass */
-            }
-        }
-        /* PC start-up: tell the slave how far in we are; retry every 50 ms. */
-        if (aurora_send && TIMER_DIFF_32(now, aurora_send_at) >= 50) {
-            aurora_send_at   = now;
-            uint32_t elapsed = TIMER_DIFF_32(now, aurora_start);
-            if (elapsed >= AURORA_TOTAL_MS ||
-                transaction_rpc_exec(AURORA_SYNC, sizeof(elapsed), &elapsed, 0, NULL)) {
-                aurora_send = false;
-            }
-        }
-    } else if (aurora_rx) {
-        aurora_rx    = false;
-        aurora_start = now - aurora_rx_elapsed;
-        aurora_state = AURORA_PLAYING;
-    }
-    if (aurora_state == AURORA_PLAYING && TIMER_DIFF_32(now, aurora_start) >= AURORA_TOTAL_MS) {
-        aurora_state = AURORA_IDLE;
-    }
-}
-
-/* Crest front, 255 * exp(-(d/16)^2) for d = 0..40 x-units ahead of the crest. */
-static const uint8_t aurora_front[41] = {
-    255, 254, 251, 246, 240, 231, 222, 211, 199, 186, 173, 159, 145, 132, 119, 106, 94, 82, 72, 62,
-    53, 46, 38, 32, 27, 22, 18, 15, 12, 10, 8, 6, 5, 4, 3, 2, 2, 1, 1, 1, 0,
-};
-
-/* Brightness vs distance d from a crest (d > 0 = ahead): sharp front, long tail
- * behind that halves every 48 units (~exp(d/70)). */
-static uint8_t aurora_profile(int16_t d) {
-    if (d >= 0) return d > 40 ? 0 : aurora_front[d];
-    uint16_t n = (uint16_t)(-d);
-    uint8_t  q = n / 48, r = n % 48;
-    if (q >= 8) return 0;
-    uint8_t hi = 255 >> q, lo = 255 >> (q + 1);
-    return hi - (uint8_t)((uint16_t)(hi - lo) * r / 48);
-}
-
-/* Draws this half's LEDs. Returns true while the aurora owns the frame. */
-static bool aurora_render(uint8_t led_min, uint8_t led_max) {
-    if (aurora_state == AURORA_IDLE) return false;
-    uint32_t t = TIMER_DIFF_32(timer_read32(), aurora_start);
-    if (t >= AURORA_TOTAL_MS) return false;
-    if (t < AURORA_SETTLE_MS) {
-        for (uint8_t led = led_min; led < led_max; led++) rgb_matrix_set_color(led, 0, 0, 0);
-        return true;
-    }
-
-    /* Follow the user's brightness, but never so dim the show is lost. */
-    uint8_t bright = rgb_matrix_get_val();
-    if (bright < RGB_MATRIX_MAXIMUM_BRIGHTNESS / 2) bright = RGB_MATRIX_MAXIMUM_BRIGHTNESS / 2;
-
-    /* Crest positions of the two tides (x-units); the second is the last. */
-    int32_t c1 = AURORA_START_X + (int32_t)(t - AURORA_SETTLE_MS) * AURORA_SPEED_NUM / AURORA_SPEED_DEN;
-    int32_t c2 = t >= AURORA_SETTLE_MS + AURORA_TIDE_GAP_MS
-               ? AURORA_START_X + (int32_t)(t - AURORA_SETTLE_MS - AURORA_TIDE_GAP_MS) * AURORA_SPEED_NUM / AURORA_SPEED_DEN
-               : INT16_MIN;
-
-    for (uint8_t led = led_min; led < led_max; led++) {
-        bool    under = g_led_config.flags[led] & LED_FLAG_UNDERGLOW;
-        /* slight diagonal: lower rows (thumbs) trail the top a little */
-        int16_t xs = (int16_t)g_led_config.point[led].x + ((int16_t)g_led_config.point[led].y - 32) * 45 / 128;
-
-        int32_t d1  = xs - c1;
-        uint8_t lum = (d1 > -400 && d1 < 400) ? aurora_profile((int16_t)d1) : 0;
-        uint8_t a   = 255;
-        if (c2 != INT16_MIN) {
-            int32_t d2 = xs - c2;
-            if (d2 <= -AURORA_WASH_FAR) continue;    /* washed in: leave the user's effect */
-            uint8_t l2 = d2 < 400 ? aurora_profile((int16_t)d2) : 0;
-            if (l2 > lum) lum = l2;
-            if (d2 < -AURORA_WASH_NEAR) {
-                a = (uint8_t)((d2 + AURORA_WASH_FAR) * 255 / (AURORA_WASH_FAR - AURORA_WASH_NEAR));
-            }
-        }
-
-        if (lum < AURORA_DARK_LUM) {
-            rgb_matrix_set_color(led, 0, 0, 0);
-            continue;
-        }
-        /* brightness -> colour: crest aqua-cyan going white, tail deep indigo */
-        uint8_t k = (uint8_t)((uint16_t)(lum - AURORA_DARK_LUM) * 255 / (255 - AURORA_DARK_LUM));
-        uint8_t h = 172 - (uint8_t)((uint16_t)k * 52 / 255) + (under ? 8 : 0);   /* 172 .. 120 */
-        uint8_t s = k > 209 ? 255 - (uint8_t)((uint16_t)(k - 209) * 140 / 46) : 255;
-        uint8_t v = AURORA_DARK_LUM + (uint8_t)((uint16_t)k * (255 - AURORA_DARK_LUM) / 255);
-        if (under) v = scale8(v, 192);
-        v = scale8(scale8(v, bright), a);
-        RGB rgb = hsv_to_rgb((HSV){h, s, v});
-        rgb_matrix_set_color(led, rgb.r, rgb.g, rgb.b);
-    }
-    return true;
-}
-#else
-static inline void aurora_init(void) {}
-static inline void aurora_task(void) {}
-static inline bool aurora_render(uint8_t led_min, uint8_t led_max) { return false; }
-#endif
-
 // ==================== RGB Layer Indicators ====================
 
 #ifndef INDICATOR_BRIGHTNESS_PCT
@@ -1165,7 +990,7 @@ static inline bool indicator_role_assigned(uint8_t role) {
 #endif
 
 bool rgb_matrix_indicators_advanced_user(uint8_t led_min, uint8_t led_max) {
-    /* Wake-up aurora owns the frame while it plays (layer/caps indicators wait). */
+    /* The launch effect owns the frame while it plays (layer/caps indicators wait). */
     if (aurora_render(led_min, led_max)) return true;
 
     // v5.06 update to standardise layer indicator colour brightness with the RGB
